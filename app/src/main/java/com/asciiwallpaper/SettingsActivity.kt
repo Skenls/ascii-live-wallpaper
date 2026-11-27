@@ -18,7 +18,7 @@ class SettingsActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
-        AppUiState.setSettingsVisible(true)
+        if (legacySettings != null) AppUiState.setSettingsVisible(true)
     }
 
     override fun onPause() {
@@ -27,7 +27,7 @@ class SettingsActivity : Activity() {
     }
 
     override fun onStop() {
-        AppUiState.setSettingsVisible(false)
+        if (legacySettings != null) AppUiState.setSettingsVisible(false)
         super.onStop()
     }
 

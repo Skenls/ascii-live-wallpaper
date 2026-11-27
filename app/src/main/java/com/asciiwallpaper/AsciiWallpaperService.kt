@@ -111,6 +111,8 @@ class AsciiWallpaperService : WallpaperService() {
         private var screenOn = true
 
         // These fields are only touched by renderThread.
+        private var appliedSettings: WallpaperSettings? = null
+        private var renderSettings = settings
         private var frameScheduled = false
         private var nextFrameAtMillis = 0L
         private var lastDrawDurationMillis = 0L
@@ -128,26 +130,16 @@ class AsciiWallpaperService : WallpaperService() {
         private val frameRunnable = object : Runnable {
             override fun run() {
                 frameScheduled = false
-                if (!visible || !surfaceReady || !screenOn ||
-                    AppUiState.isSettingsVisible()
-                ) {
-                    return
-                }
+                if (!canRender()) return
 
                 renderer.setBattery(charging, batteryPercent)
-                if (!renderStarted) {
-                    renderStarted = true
-                    renderer.updateSettings(effectiveSettings())
-                    renderer.setCornerPhase(cornerPhase)
-                }
+                applyRenderSettings()
                 val drawStartedAt = SystemClock.uptimeMillis()
                 drawOneFrame(System.nanoTime())
                 lastDrawDurationMillis =
                     SystemClock.uptimeMillis() - drawStartedAt
 
-                if (visible && surfaceReady && screenOn &&
-                    renderer.needsContinuousRendering()
-                ) {
+                if (canRender() && renderer.needsContinuousRendering()) {
                     scheduleNextFrame()
                 } else {
                     nextFrameAtMillis = 0L
@@ -263,9 +255,7 @@ class AsciiWallpaperService : WallpaperService() {
             registerBatteryReceiver()
             AppUiState.addListener(this)
             renderHandler.post {
-                renderer.setBattery(charging, batteryPercent)
-                renderer.updateSettings(effectiveSettings())
-                renderer.setCornerPhase(cornerPhase)
+                renderer.setRenderingActive(false)
                 renderer.setLocked(keyguardLocked())
             }
         }
@@ -353,32 +343,16 @@ class AsciiWallpaperService : WallpaperService() {
             if (updated == settings) return
 
             val styleChanged = updated.style != settings.style
-            val targetChanged = updated.targetFps != settings.targetFps ||
-                updated.columns != settings.columns ||
-                updated.autoPerformanceEnabled != settings.autoPerformanceEnabled ||
-                styleChanged ||
-                updated.photoRevision != settings.photoRevision ||
-                updated.photoAnimated != settings.photoAnimated ||
-                updated.lockMediaRevision != settings.lockMediaRevision ||
-                updated.lockMediaAnimated != settings.lockMediaAnimated ||
-                updated.homeMediaRevision != settings.homeMediaRevision ||
-                updated.homeMediaAnimated != settings.homeMediaAnimated
             val colorsChanged = updated.backgroundColorArgb != settings.backgroundColorArgb ||
                 updated.glyphColorArgb != settings.glyphColorArgb
             settings = updated
             if (colorsChanged) onPaletteChanged()
             if (styleChanged) updateLockedState(keyguardLocked())
-            renderHandler.post {
-                renderer.setBattery(charging, batteryPercent)
-                renderer.updateSettings(effectiveSettings())
-                if (targetChanged) {
-                    nextFrameAtMillis = 0L
-                }
-            }
             startRenderingIfPossible(force = true)
         }
 
         override fun onSettingsVisibilityChanged(visible: Boolean) {
+            if (isPreview) return
             if (visible) {
                 stopRendering()
             } else {
@@ -386,28 +360,20 @@ class AsciiWallpaperService : WallpaperService() {
             }
         }
 
+        private fun canRender(): Boolean =
+            visible && surfaceReady && screenOn &&
+                (isPreview || !AppUiState.isSettingsVisible())
+
         private fun startRenderingIfPossible(force: Boolean = false) {
-            if (!visible || !surfaceReady || !screenOn ||
-                AppUiState.isSettingsVisible()
-            ) {
-                return
-            }
+            if (!canRender()) return
             renderHandler.post {
-                if (!visible || !surfaceReady || !screenOn ||
-                    AppUiState.isSettingsVisible()
-                ) {
-                    return@post
-                }
-                if (pendingUnlockAnimation) {
-                    pendingUnlockAnimation = false
-                    performUnlockAnimationOnRenderThread()
-                }
+                if (!canRender()) return@post
                 if (!renderStarted || force) {
                     val freshStart = !renderStarted
                     renderStarted = true
                     renderer.setBattery(charging, batteryPercent)
                     renderer.setRenderingActive(true)
-                    renderer.updateSettings(effectiveSettings())
+                    applyRenderSettings()
                     // Resetting the corner positions on every color or
                     // density edit would snap a running unlock animation.
                     // Only restore the saved phase for a fresh engine start;
@@ -422,6 +388,10 @@ class AsciiWallpaperService : WallpaperService() {
                     renderHandler.removeCallbacks(frameRunnable)
                     frameScheduled = false
                 }
+                if (pendingUnlockAnimation) {
+                    pendingUnlockAnimation = false
+                    performUnlockAnimationOnRenderThread()
+                }
                 if (!frameScheduled) {
                     scheduleNextFrame()
                 }
@@ -429,39 +399,29 @@ class AsciiWallpaperService : WallpaperService() {
         }
 
         private fun targetFrameRate(): Int {
-            val effective = effectiveSettings()
-            return when {
-                settings.style == ShapeStyle.FASTFETCH -> 1
-                settings.style == ShapeStyle.ANDROID_LOGO -> 1
-                settings.style == ShapeStyle.PHOTO -> {
-                    if (renderer.hasAnimatedMedia()) {
-                        minOf(
-                            renderer.animatedFrameRate(),
-                            effective.targetFps.coerceAtLeast(1)
-                        )
-                    } else {
-                        1
-                    }
+            return when (renderSettings.style) {
+                ShapeStyle.FASTFETCH, ShapeStyle.ANDROID_LOGO -> 1
+                ShapeStyle.PHOTO -> if (renderer.hasAnimatedMedia()) {
+                    minOf(renderer.animatedFrameRate(), renderSettings.targetFps)
+                } else {
+                    1
                 }
-                settings.style == ShapeStyle.LOCK_HOME -> {
-                    when {
-                        // The pixel collapse/expand needs the full selected cadence
-                        // even when both still images are static.
-                        renderer.isLockHomeTransitionActive() ->
-                            effective.targetFps.coerceAtLeast(1)
-                        renderer.hasAnimatedLockHomeMedia() -> minOf(
-                            effective.targetFps.coerceAtLeast(1),
-                            renderer.lockHomeAnimatedFrameRate()
-                        )
-                        else -> 1
-                    }
+                ShapeStyle.LOCK_HOME -> if (renderer.isLockHomeTransitionActive()) {
+                    renderSettings.targetFps
+                } else {
+                    minOf(renderer.lockHomeAnimatedFrameRate(), renderSettings.targetFps)
                 }
-                else -> effective.targetFps.coerceAtLeast(1)
+                else -> renderSettings.targetFps
             }
         }
 
-        private fun effectiveSettings(): WallpaperSettings =
-            PerformancePolicy.effective(settings, appContext)
+        private fun applyRenderSettings() {
+            val updated = settings
+            if (updated === appliedSettings) return
+            renderSettings = PerformancePolicy.effective(updated, appContext)
+            renderer.updateSettings(renderSettings)
+            appliedSettings = updated
+        }
 
         /**
          * Rendering cadence for the frame loop. During a launcher swipe we
@@ -484,11 +444,7 @@ class AsciiWallpaperService : WallpaperService() {
         }
 
         private fun scheduleNextFrame() {
-            if (!visible || !surfaceReady || !screenOn || frameScheduled ||
-                AppUiState.isSettingsVisible()
-            ) {
-                return
-            }
+            if (frameScheduled || !canRender()) return
             // Fastfetch is a readable system-info screen, not a 3D animation.
             // One quiet refresh per second keeps the clock/battery current
             // without burning the render budget at 60–120 fps. An imported
@@ -537,10 +493,7 @@ class AsciiWallpaperService : WallpaperService() {
 
         private fun drawOneFrame(frameTimeNanos: Long) {
             val holder = surfaceHolder
-            if (!surfaceReady || !holder.surface.isValid) {
-                surfaceReady = false
-                return
-            }
+            if (!surfaceReady || !holder.surface.isValid) return
 
             var canvas: Canvas? = null
             try {
@@ -551,7 +504,7 @@ class AsciiWallpaperService : WallpaperService() {
                         width = canvas.width,
                         height = canvas.height,
                         timeNanos = frameTimeNanos,
-                        newSettings = effectiveSettings()
+                        newSettings = renderSettings
                     )
                 }
             } catch (e: Exception) {
@@ -579,7 +532,7 @@ class AsciiWallpaperService : WallpaperService() {
             if (now - lastUnlockHandledAt < 1_200L) return
             lastUnlockHandledAt = now
 
-            if (!visible || !surfaceReady || AppUiState.isSettingsVisible()) {
+            if (!canRender()) {
                 pendingUnlockAnimation = true
                 return
             }
@@ -598,19 +551,24 @@ class AsciiWallpaperService : WallpaperService() {
             // Do not burn the lock/home transition while the settings screen
             // covers the wallpaper. It will be consumed by the next
             // startRenderingIfPossible() when the user returns.
-            if (!visible || !surfaceReady || AppUiState.isSettingsVisible()) {
+            if (!canRender()) {
                 pendingUnlockAnimation = true
                 return
             }
             // A pending unlock can arrive before the first frame after a
             // surface/style change. Make sure onUnlock() sees the current
             // style and loaded lock/home slots, not the renderer defaults.
-            renderer.updateSettings(effectiveSettings())
+            applyRenderSettings()
             if (settings.unlockAnimationEnabled && settings.style.usesCornerSwap) {
                 cornerPhase = 1 - cornerPhase
                 Prefs.saveCornerPhase(appContext, cornerPhase)
             }
             renderer.onUnlock(cornerPhase, System.nanoTime())
+            if (frameScheduled && renderer.isLockHomeTransitionActive()) {
+                // A slow clip can leave a frame queued a second from now.
+                renderHandler.removeCallbacks(frameRunnable)
+                frameScheduled = false
+            }
             if (!frameScheduled) {
                 renderStarted = true
                 nextFrameAtMillis = 0L

@@ -14,6 +14,7 @@ enum class ShapeStyle(val prefValue: String) {
     DONUT("donut"),
     COSMOS("cosmos"),
     SNOW("snow"),
+    COMETS("comets"),
     FASTFETCH("fastfetch"),
     ANDROID_LOGO("android_logo"),
     WAVES("waves"),

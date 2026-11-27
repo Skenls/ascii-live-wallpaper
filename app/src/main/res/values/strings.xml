@@ -2,11 +2,11 @@
 <resources>
     <string name="app_name">ASCII Live Wallpaper</string>
     <string name="settings_title">ASCII-обои</string>
-    <string name="settings_subtitle">Четырнадцать сцен: ASCII-арт, точечная матрица Nothing, 3D-уточка и пончик, космос и снег, fastfetch, ASCII-логотип Android, три волны под музыку и две обои для блокировки и домашнего экрана. Свои цвета, прозрачность и палитра для «Обои и стиль», без сети.</string>
+    <string name="settings_subtitle">Пятнадцать сцен: ASCII-арт, точечная матрица Nothing, 3D-уточка и пончик, космос, снег и кометы, fastfetch, ASCII-логотип Android, три волны под музыку и отдельные обои для блокировки и домашнего экрана. Свои цвета, прозрачность и палитра для «Обои и стиль», без сети.</string>
 
     <string name="preview_title">ПРЕДПРОСМОТР / В РЕАЛЬНОМ ВРЕМЕНИ</string>
     <string name="preview_live">LIVE</string>
-    <string name="preview_stats">%1$d COLS · %2$d FPS</string>
+    <string name="preview_stats">%1$d COLS · ≤%2$d FPS</string>
     <string name="preview_content_description">Живой предпросмотр символьного рендера</string>
 
     <string name="section_shape">01 / ФОРМА</string>
@@ -29,6 +29,8 @@
     <string name="style_cosmos_detail">Сотня звёзд · появляются, гаснут и рождаются в новом месте</string>
     <string name="style_snow">Снег</string>
     <string name="style_snow_detail">Снежинки падают вниз · количество, размер и скорость</string>
+    <string name="style_comets">Кометы</string>
+    <string name="style_comets_detail">Круглые кометы с прямыми хвостами летят сверху слева вниз направо</string>
     <string name="style_fastfetch">Fastfetch</string>
     <string name="style_fastfetch_detail">ASCII-логотип Android и характеристики устройства — читаемым текстом</string>
     <string name="style_android_logo">Android</string>
@@ -220,6 +222,6 @@
     <string name="settings_live_note">Настройки применяются без перезапуска обоев.</string>
     <string name="wallpaper_picker_missing">Не удалось открыть выбор живых обоев на этом устройстве.</string>
 
-    <string name="wallpaper_description">Четырнадцать сцен: 3D-фигуры, уточка и пончик, космос и снег, fastfetch, ASCII-логотип Android, три волны под музыку с реальным спектром по желанию, фото/GIF/видео и отдельные обои для блокировки и домашнего экрана. ASCII-символы или точки Nothing, настраиваемые цвет, прозрачность и палитра для Material You.</string>
+    <string name="wallpaper_description">Пятнадцать сцен: 3D-фигуры, уточка и пончик, космос, снег и кометы, fastfetch, ASCII-логотип Android, три волны под музыку с реальным спектром по желанию, фото/GIF/видео и отдельные обои для блокировки и домашнего экрана. ASCII-символы или точки Nothing, настраиваемые цвет, прозрачность и палитра для Material You.</string>
     <string name="wallpaper_author">ASCII Live Wallpaper</string>
 </resources>

@@ -77,6 +77,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -675,7 +677,6 @@ fun SettingsScreen(
 
                 AsciiPreviewCard(
                     settings = currentSettings,
-                    columns = shownColumns,
                     photoReady = photoReady,
                     photoBusy = photoBusy,
                     photoProgress = photoProgress
@@ -752,6 +753,13 @@ fun SettingsScreen(
                         tag = "SNOW",
                         selected = style == ShapeStyle.SNOW,
                         onClick = { selectStyle(ShapeStyle.SNOW) }
+                    )
+                    StyleOption(
+                        title = stringResource(R.string.style_comets),
+                        detail = stringResource(R.string.style_comets_detail),
+                        tag = "COMETS",
+                        selected = style == ShapeStyle.COMETS,
+                        onClick = { selectStyle(ShapeStyle.COMETS) }
                     )
                     StyleOption(
                         title = stringResource(R.string.style_fastfetch),
@@ -1611,11 +1619,14 @@ private fun Header() {
 @Composable
 private fun AsciiPreviewCard(
     settings: WallpaperSettings,
-    columns: Int,
     photoReady: Boolean,
     photoBusy: Boolean,
     photoProgress: MediaAsciiStore.ImportProgress?
 ) {
+    val appContext = LocalContext.current.applicationContext
+    val renderedSettings = remember(settings, appContext) {
+        PerformancePolicy.effective(settings, appContext)
+    }
     val shape = RoundedCornerShape(18.dp)
     val previewDescription = stringResource(R.string.preview_content_description)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1630,7 +1641,11 @@ private fun AsciiPreviewCard(
                 color = AccentGreen
             )
             Text(
-                text = stringResource(R.string.preview_stats, columns, settings.targetFps),
+                text = stringResource(
+                    R.string.preview_stats,
+                    renderedSettings.columns,
+                    renderedSettings.targetFps
+                ),
                 style = MaterialTheme.typography.labelSmall,
                 color = TextMuted
             )
@@ -1647,7 +1662,7 @@ private fun AsciiPreviewCard(
                 }
         ) {
             LiveAsciiPreview(
-                settings = settings,
+                renderedSettings = renderedSettings,
                 modifier = Modifier.fillMaxSize()
             )
             if (settings.style == ShapeStyle.PHOTO && (!photoReady || photoBusy)) {
@@ -2224,6 +2239,7 @@ private fun previewStyleBadge(style: ShapeStyle): String = when (style) {
     ShapeStyle.DONUT -> "ПОНЧИК / 3D"
     ShapeStyle.COSMOS -> "COSMOS / STARS"
     ShapeStyle.SNOW -> "SNOW / FALL"
+    ShapeStyle.COMETS -> "COMETS"
     ShapeStyle.FASTFETCH -> "FASTFETCH"
     ShapeStyle.ANDROID_LOGO -> "ANDROID ASCII"
     ShapeStyle.WAVES -> "WAVES / AUDIO"
@@ -2233,23 +2249,24 @@ private fun previewStyleBadge(style: ShapeStyle): String = when (style) {
 
 @Composable
 private fun LiveAsciiPreview(
-    settings: WallpaperSettings,
+    renderedSettings: WallpaperSettings,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-    val appContext = context.applicationContext
-    val renderedSettings = PerformancePolicy.effective(settings, appContext)
-    val renderer = remember(context) {
-        AsciiRenderer(appContext)
+    val appContext = LocalContext.current.applicationContext
+    val renderer = remember(appContext) {
+        AsciiRenderer(appContext).apply { setRenderingActive(false) }
     }
     DisposableEffect(renderer) {
         onDispose { renderer.release() }
     }
     val lifecycleOwner = LocalLifecycleOwner.current
     var frameTimeNanos by remember { mutableLongStateOf(System.nanoTime()) }
+    var previewVisible by remember { mutableStateOf(false) }
 
     LaunchedEffect(
+        renderer,
         lifecycleOwner,
+        previewVisible,
         renderedSettings.targetFps,
         renderedSettings.style,
         renderedSettings.photoRevision,
@@ -2259,53 +2276,48 @@ private fun LiveAsciiPreview(
         renderedSettings.homeMediaRevision,
         renderedSettings.homeMediaAnimated
     ) {
-        // The preview honours the user's FPS preset, including 90/120, but
-        // Auto mode applies the same low-end cap as the live wallpaper so
-        // editing settings does not fight the launcher on a slow phone.
-        if ((renderedSettings.style == ShapeStyle.PHOTO &&
-                !renderedSettings.photoAnimated) ||
-            renderedSettings.style == ShapeStyle.ANDROID_LOGO ||
-            (renderedSettings.style == ShapeStyle.LOCK_HOME &&
-                !renderedSettings.lockMediaAnimated &&
-                !renderedSettings.homeMediaAnimated)
-        ) {
-            // A still photo, a static Android logo and a static lock/home
-            // pair are complete after their first draw. Recomposition
-            // redraws them when a setting changes, so a permanent frame loop
-            // would only heat the phone.
-            return@LaunchedEffect
-        }
+        if (!previewVisible) return@LaunchedEffect
+        renderer.updateSettings(renderedSettings)
+        if (!renderer.needsContinuousRendering()) return@LaunchedEffect
         val previewFps = when (renderedSettings.style) {
-            ShapeStyle.FASTFETCH -> 4
-            ShapeStyle.PHOTO -> 12
-            ShapeStyle.LOCK_HOME -> 12
-            else -> renderedSettings.targetFps.coerceIn(1, 120)
-        }
+            ShapeStyle.FASTFETCH -> 1
+            ShapeStyle.PHOTO -> renderer.animatedFrameRate()
+            ShapeStyle.LOCK_HOME -> renderer.lockHomeAnimatedFrameRate()
+            else -> renderedSettings.targetFps
+        }.coerceAtMost(renderedSettings.targetFps)
         val intervalNanos = 1_000_000_000L / previewFps
         // Advance a fractional target instead of resetting the deadline to the
         // accepted frame. On a 120 Hz display this produces the correct
         // 30/45/60/90/120 cadence; resetting to "now" made 90 collapse to 60
         // and 45 collapse to 40 because only whole display frames can be used.
-        var nextFrameAt = 0L
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (isActive) {
-                withFrameNanos { frameTime ->
-                    if (nextFrameAt == 0L) nextFrameAt = frameTime
-                    if (frameTime >= nextFrameAt) {
-                        frameTimeNanos = frameTime
-                        nextFrameAt += intervalNanos
-                        if (nextFrameAt <= frameTime) {
-                            // The UI fell behind (background resume or jank):
-                            // skip stale deadlines instead of drawing a burst.
-                            nextFrameAt = frameTime + intervalNanos
+            var nextFrameAt = 0L
+            renderer.setRenderingActive(true)
+            renderer.resetFrameClock()
+            try {
+                while (isActive) {
+                    withFrameNanos { frameTime ->
+                        if (nextFrameAt == 0L) nextFrameAt = frameTime
+                        if (frameTime >= nextFrameAt) {
+                            frameTimeNanos = frameTime
+                            nextFrameAt += intervalNanos
+                            if (nextFrameAt <= frameTime) {
+                                nextFrameAt = frameTime + intervalNanos
+                            }
                         }
                     }
                 }
+            } finally {
+                renderer.setRenderingActive(false)
+                renderer.resetFrameClock()
             }
         }
     }
 
-    Canvas(modifier = modifier) {
+    Canvas(modifier = modifier.onGloballyPositioned {
+        previewVisible = !it.boundsInWindow().isEmpty
+    }) {
+        if (!previewVisible) return@Canvas
         // frameTimeNanos is read inside the draw lambda on purpose: this
         // invalidates only drawing, not the whole settings composition.
         val time = frameTimeNanos

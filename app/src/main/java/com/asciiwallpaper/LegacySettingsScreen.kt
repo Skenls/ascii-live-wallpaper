@@ -708,6 +708,7 @@ class LegacySettingsScreen(private val activity: Activity) {
             ShapeStyle.DONUT -> R.string.style_donut
             ShapeStyle.COSMOS -> R.string.style_cosmos
             ShapeStyle.SNOW -> R.string.style_snow
+            ShapeStyle.COMETS -> R.string.style_comets
             ShapeStyle.FASTFETCH -> R.string.style_fastfetch
             ShapeStyle.ANDROID_LOGO -> R.string.style_android_logo
             ShapeStyle.WAVES -> R.string.style_waves

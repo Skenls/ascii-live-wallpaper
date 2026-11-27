@@ -586,7 +586,7 @@ object MediaAsciiStore {
             }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            frame.config.name == "HARDWARE"
+            frame.config?.name == "HARDWARE"
         ) {
             val software = try {
                 frame.copy(Bitmap.Config.ARGB_8888, false)

@@ -66,6 +66,7 @@ class AsciiRenderer(private val context: Context? = null) {
     private val donutScene = DonutSceneRenderer()
     private val cosmosScene = CosmosSceneRenderer()
     private val snowScene = SnowSceneRenderer()
+    private val cometScene = CometSceneRenderer()
     private val waveScene = WaveSceneRenderer()
     private val fastfetchRenderer = FastfetchRenderer(context)
     private val androidLogoRenderer = AndroidLogoRenderer(context)
@@ -118,6 +119,7 @@ class AsciiRenderer(private val context: Context? = null) {
 
     private var lastFrameNanos = 0L
     private var elapsedSeconds = 0f
+    private var playbackSeconds = 0.0
 
     // Углы вращения в градусах. Оси независимы, поэтому смена угла/фазы
     // переезда никогда не останавливает вращение.
@@ -315,8 +317,8 @@ class AsciiRenderer(private val context: Context? = null) {
 
     /**
      * The wallpaper pauses capture when it is hidden or the screen turns off,
-     * and restarts it on the next visible frame. The settings preview leaves
-     * this at true for its lifetime.
+     * and restarts it on the next visible frame. The settings preview also
+     * pauses capture when it is scrolled out of view.
      */
     fun setRenderingActive(active: Boolean) {
         renderingActive = active
@@ -366,44 +368,25 @@ class AsciiRenderer(private val context: Context? = null) {
     fun animatedFrameRate(): Int =
         mediaFrameSet?.fps?.let { ceil(it).toInt() }?.coerceIn(1, 30) ?: 12
 
-    /** True when either lock/home slot contains a multi-frame clip. */
-    fun hasAnimatedLockHomeMedia(): Boolean =
-        (lockMediaFrameSet?.frames?.size ?: 0) > 1 ||
-            (homeMediaFrameSet?.frames?.size ?: 0) > 1
+    fun lockHomeAnimatedFrameRate(): Int =
+        ceil(visibleLockHomeMedia()?.fps ?: 1f).toInt().coerceIn(1, 30)
 
-    /** Fastest playback rate among the two lock/home media slots. */
-    fun lockHomeAnimatedFrameRate(): Int {
-        val lockFps = lockMediaFrameSet?.fps ?: 1f
-        val homeFps = homeMediaFrameSet?.fps ?: 1f
-        return ceil(maxOf(lockFps, homeFps)).toInt().coerceIn(1, 30)
-    }
+    private fun visibleLockHomeMedia(): MediaAsciiStore.FrameSet? =
+        if (locked) lockMediaFrameSet ?: homeMediaFrameSet
+        else homeMediaFrameSet ?: lockMediaFrameSet
 
-    fun isLockHomeTransitionActive(): Boolean = lockHomeTransitionActive()
+    fun isLockHomeTransitionActive(): Boolean = lockHomeTransitionStartNanos > 0L
 
     fun needsContinuousRendering(): Boolean {
         // The Android logo is deliberately static: the same fastfetch ASCII
         // artwork is drawn once and only redrawn for a setting/surface change.
         if (settings.style == ShapeStyle.ANDROID_LOGO) return false
-        if (settings.style == ShapeStyle.PHOTO) return mediaFrameSet != null
+        if (settings.style == ShapeStyle.PHOTO) return (mediaFrameSet?.frames?.size ?: 0) > 1
         if (settings.style == ShapeStyle.LOCK_HOME) {
-            if (!locked && lockHomeTransitionActive()) return true
-            val visibleSet = if (locked) {
-                lockMediaFrameSet ?: homeMediaFrameSet
-            } else {
-                homeMediaFrameSet ?: lockMediaFrameSet
-            }
-            return (visibleSet?.frames?.size ?: 0) > 1
+            if (isLockHomeTransitionActive()) return true
+            return (visibleLockHomeMedia()?.frames?.size ?: 0) > 1
         }
         return true
-    }
-
-    private fun lockHomeTransitionActive(): Boolean {
-        if (lockHomeTransitionStartNanos <= 0L) return false
-        val age = (System.nanoTime() - lockHomeTransitionStartNanos) /
-            1_000_000_000f
-        val duration = (settings.lockHomeTransitionMs / 1000f)
-            .coerceAtLeast(0.1f)
-        return age >= 0f && age < duration
     }
 
     /**
@@ -498,13 +481,16 @@ class AsciiRenderer(private val context: Context? = null) {
 
         updateSettings(newSettings)
 
-        val dt = if (lastFrameNanos == 0L) {
-            0f
+        val frameSeconds = if (lastFrameNanos == 0L) {
+            0.0
         } else {
-            ((timeNanos - lastFrameNanos) / 1_000_000_000f)
-                .coerceIn(0f, MAX_DT_SECONDS)
+            (timeNanos - lastFrameNanos).coerceAtLeast(0L) / 1_000_000_000.0
         }
         lastFrameNanos = timeNanos
+        // Imported clips can be sampled below 10 fps. Their playback clock
+        // must include the full interval even when motion easing is capped.
+        playbackSeconds += frameSeconds
+        val dt = frameSeconds.toFloat().coerceAtMost(MAX_DT_SECONDS)
         elapsedSeconds += dt
         if (elapsedSeconds > 3_600f) elapsedSeconds -= 3_600f
 
@@ -513,8 +499,8 @@ class AsciiRenderer(private val context: Context? = null) {
         val waveSpeed = (settings.speedDegPerSec / 9f).coerceIn(0.25f, 5f)
         val waveTime = elapsedSeconds * waveSpeed
         if (settings.style == ShapeStyle.WAVES) {
-            musicSignal.poll(timeNanos)
-            if (settings.realSpectrumEnabled) {
+            if (renderingActive) musicSignal.poll(timeNanos)
+            if (renderingActive && settings.realSpectrumEnabled) {
                 if (musicSignal.isPlaying) {
                     val unhealthy = !audioSpectrum.isAvailable ||
                         !audioSpectrum.hasRecentFft()
@@ -589,8 +575,7 @@ class AsciiRenderer(private val context: Context? = null) {
 
         if (settings.style == ShapeStyle.PHOTO && mediaFrameSet != null) {
             val frameSet = mediaFrameSet ?: return
-            val frameIndex = ((elapsedSeconds * frameSet.fps).toInt() %
-                frameSet.frames.size.coerceAtLeast(1))
+            val frameIndex = mediaFrameIndex(frameSet)
             asciiFilter.drawGray(
                 canvas = canvas,
                 pixels = frameSet.frames[frameIndex],
@@ -912,6 +897,8 @@ class AsciiRenderer(private val context: Context? = null) {
                 )
             }
 
+            ShapeStyle.COMETS -> cometScene.draw(canvas, width, height, columns, playbackSeconds)
+
             ShapeStyle.ANDROID_LOGO, ShapeStyle.FASTFETCH, ShapeStyle.LOCK_HOME -> Unit
 
             ShapeStyle.WAVES -> {
@@ -947,6 +934,7 @@ class AsciiRenderer(private val context: Context? = null) {
         val lock = lockMediaFrameSet
         val home = homeMediaFrameSet
         if (lock == null && home == null) {
+            lockHomeTransitionStartNanos = 0L
             drawPhotoPlaceholder(canvas, width, height)
             return
         }
@@ -961,6 +949,7 @@ class AsciiRenderer(private val context: Context? = null) {
         }
         val transitioning = !locked && lockHomeTransitionStartNanos > 0L &&
             age < duration
+        if (!transitioning) lockHomeTransitionStartNanos = 0L
         val phase = (age / duration).coerceIn(0f, 1f)
         var frameSet = if (transitioning) {
             if (phase < 0.5f) lock ?: home else home ?: lock
@@ -988,8 +977,7 @@ class AsciiRenderer(private val context: Context? = null) {
             frameSet = if (phase < 0.5f) lock ?: home else home ?: lock
         }
         val set = frameSet ?: return
-        val frameIndex = ((elapsedSeconds * set.fps).toInt() %
-            set.frames.size.coerceAtLeast(1))
+        val frameIndex = mediaFrameIndex(set)
         asciiFilter.drawGray(
             canvas = canvas,
             pixels = set.frames[frameIndex],
@@ -1008,6 +996,9 @@ class AsciiRenderer(private val context: Context? = null) {
             samplesPerAxis = if (settings.targetFps >= 90) 2 else 3
         )
     }
+
+    private fun mediaFrameIndex(set: MediaAsciiStore.FrameSet): Int =
+        (playbackSeconds * set.fps % set.frames.size).toInt()
 
     private fun drawPhoto(canvas: Canvas, width: Int, height: Int) {
         val bitmap = photoBitmap
